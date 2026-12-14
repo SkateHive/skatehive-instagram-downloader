@@ -23,6 +23,10 @@ app = FastAPI(title="ytipfs-worker", version="2.0.0")
 # Update this URL as needed for testing purposes
 
 PINATA_JWT = os.getenv("PINATA_JWT", "").strip()
+# Base of a Pinata-compatible pinning API. Point it at Skatehive's own IPFS
+# node (https://pin.skatehive.app) to stop using Pinata; uploads go to
+# {base}/pinning/pinFileToIPFS either way.
+PINATA_API_URL = (os.getenv("PINATA_API_URL", "").strip() or "https://api.pinata.cloud").rstrip("/")
 DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "/data"))
 YTDL_FORMAT = os.getenv(
     "YTDL_FORMAT",
@@ -238,7 +242,7 @@ def _pin_to_pinata(file_path: Path, name: Optional[str] = None) -> dict:
     if not PINATA_JWT:
         raise HTTPException(status_code=500, detail="PINATA_JWT not configured")
 
-    url = "https://api.pinata.cloud/pinning/pinFileToIPFS"
+    url = f"{PINATA_API_URL}/pinning/pinFileToIPFS"
     headers = {"Authorization": f"Bearer {PINATA_JWT}"}
 
     metadata = {
