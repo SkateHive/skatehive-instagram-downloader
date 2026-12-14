@@ -57,6 +57,7 @@ curl "http://<ip>:6666/d/<slug>"
 ## Environment
 
 - `PINATA_JWT` _(required)_
+- `PINATA_API_URL` default `https://api.pinata.cloud`. Base of the Pinata-compatible pinning API; uploads go to `{base}/pinning/pinFileToIPFS`. Set `https://pin.skatehive.app` to pin on Skatehive's own IPFS node, and at the same time replace `PINATA_JWT` with the pin-scoped token issued by that node: a Pinata JWT is not valid there and must not be sent to it.
 - `DOWNLOAD_DIR` default `/data`
 - `YTDL_FORMAT` default `bv*+ba/bestvideo+bestaudio/best`
 - `OUTPUT_TEMPLATE` default `%(title).80s-%(id)s.%(ext)s`
