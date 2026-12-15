@@ -4,13 +4,17 @@
 # Checks cookie expiration and alerts when refresh needed
 # Runs automatically via launchd every 6 hours
 
-# Auto-detect monorepo root (works from any location)
+# This script lives in the service dir, so the cookie file is always relative to it
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# If we're in skatehive-instagram-downloader, go up one level
-if [[ "$SCRIPT_DIR" == */skatehive-instagram-downloader ]]; then
-    MONOREPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# Find the monorepo root by walking up until we see skatehive.config
+if [ -n "$SKATEHIVE_MONOREPO" ]; then
+    MONOREPO_ROOT="$SKATEHIVE_MONOREPO"
 else
-    MONOREPO_ROOT="${SKATEHIVE_MONOREPO:-$SCRIPT_DIR}"
+    MONOREPO_ROOT="$SCRIPT_DIR"
+    while [ "$MONOREPO_ROOT" != "/" ] && [ ! -f "$MONOREPO_ROOT/skatehive.config" ]; do
+        MONOREPO_ROOT="$(dirname "$MONOREPO_ROOT")"
+    done
 fi
 
 # Load config for Discord webhook
@@ -18,7 +22,7 @@ if [ -f "$MONOREPO_ROOT/skatehive.config" ]; then
     source "$MONOREPO_ROOT/skatehive.config"
 fi
 
-COOKIE_FILE="$MONOREPO_ROOT/skatehive-instagram-downloader/ytipfs-worker/data/instagram_cookies.txt"
+COOKIE_FILE="$SCRIPT_DIR/ytipfs-worker/data/instagram_cookies.txt"
 LOG_FILE="$HOME/cookie-monitor.log"
 ALERT_DAYS=7  # Alert when cookies expire in less than 7 days
 
@@ -122,8 +126,9 @@ echo "   ❌ Expired: $expired_count cookies" | tee -a "$LOG_FILE"
 # Test service health
 echo "" | tee -a "$LOG_FILE"
 echo "🔍 Service Health Test:" | tee -a "$LOG_FILE"
-response=$(curl -s http://localhost:6666/cookies/status)
-if echo "$response" | grep -q '"cookies_valid":true'; then
+# Force a validation: /cookies/status reports stale state until something triggers one
+response=$(curl -s -m 90 -X POST http://localhost:6666/cookies/validate)
+if echo "$response" | grep -q '"valid":true'; then
     echo -e "${GREEN}✅ Instagram service: Cookies working${NC}" | tee -a "$LOG_FILE"
 else
     echo -e "${RED}❌ Instagram service: Cookies not working${NC}" | tee -a "$LOG_FILE"
@@ -132,12 +137,12 @@ fi
 
 # Recommendations
 echo "" | tee -a "$LOG_FILE"
-    
-    # Send Discord alert if webhook configured
+
+if [ $expired_count -gt 0 ] || [ $warning_count -gt 0 ]; then
+    # Only alert when something actually needs attention
     if [ -n "$DISCORD_WEBHOOK_URL" ]; then
         send_discord_alert
     fi
-if [ $expired_count -gt 0 ] || [ $warning_count -gt 0 ]; then
     echo -e "${YELLOW}🔄 RECOMMENDATION: Refresh Instagram cookies soon${NC}" | tee -a "$LOG_FILE"
     echo "   1. Login to Instagram in browser" | tee -a "$LOG_FILE"
     echo "   2. Use 'Get cookies.txt LOCALLY' extension" | tee -a "$LOG_FILE"
