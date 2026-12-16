@@ -14,14 +14,18 @@ Dockerized FastAPI service that downloads a video via yt-dlp and uploads it to P
 
 1. `cp .env.example .env` and fill `PINATA_JWT`
 2. `docker compose up -d --build`
-3. Hit `http://<host-or-tailnet-ip>:6666/healthz`
+3. Hit `http://localhost:6666/healthz`
+
+Port 6666 is published on **127.0.0.1 only**. From another machine, forward it over SSH
+(`ssh -N -L 6666:127.0.0.1:6666 <user>@<host>`) and use `localhost:6666`, or put a TLS
+reverse proxy (nginx/Caddy) on the host in front of it. Production reaches it that way.
 
 ## Usage
 
 ### POST (recommended)
 
 ```bash
-curl -X POST "http://<ip>:6666/download" \
+curl -X POST "http://localhost:6666/download" \
   -H 'content-type: application/json' \
   -d '{"url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}'
 ```
@@ -37,7 +41,7 @@ print(base64.urlsafe_b64encode(u.encode()).decode().rstrip('='))
 PY
 
 # Call
-curl "http://<ip>:6666/d/<slug>"
+curl "http://localhost:6666/d/<slug>"
 ```
 
 ### Response example

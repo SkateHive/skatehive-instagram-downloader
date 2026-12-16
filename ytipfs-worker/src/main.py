@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Optional, Dict, Any
 from datetime import datetime, timedelta
+import shutil
 import uuid
 
 import requests
@@ -173,6 +174,11 @@ class CookieManager:
             "concurrent_fragment_downloads": 4,
             "retries": 5,
             "nopart": True,
+            # With nopart the download writes straight to the final name, so a
+            # leftover file from an earlier run looks resumable and yt-dlp asks
+            # for a range past EOF — Instagram answers HTTP 416. Always restart.
+            "overwrites": True,
+            "continuedl": False,
             "restrictfilenames": True,
             "ignoreerrors": False,
             "quiet": True,
@@ -356,58 +362,114 @@ def _convert_media(file_path: Path, media_type: str) -> Path:
     return file_path
 
 
-def _download_video(url: str) -> Path:
-    DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+def _find_video_slide(url: str, ydl_opts: Dict[str, Any]) -> Optional[int]:
+    """
+    Instagram carousels expose every slide as a playlist entry, and image slides
+    raise "No video formats found". Probe with errors ignored and return the
+    1-based index of the first slide that actually carries video, or None.
+    """
+    probe_opts = {**ydl_opts, "ignoreerrors": True, "skip_download": True}
+    with YoutubeDL(probe_opts) as ydl:
+        info = ydl.extract_info(url, download=False)
 
+    if not info or info.get("_type") != "playlist":
+        return None
+
+    for index, entry in enumerate(info.get("entries") or [], start=1):
+        if entry and entry.get("formats"):
+            logging.info(f"Carousel: using slide {index} ({entry.get('id')})")
+            return index
+
+    return None
+
+
+def _download_video(url: str) -> Path:
+    # Each request downloads into its own directory: with overwrites=True two
+    # requests for the same post would otherwise delete each other's file.
+    job_dir = DOWNLOAD_DIR / f"job-{uuid.uuid4().hex}"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        return _download_video_into(url, job_dir)
+    except BaseException:
+        if not KEEP_FILES:
+            shutil.rmtree(job_dir, ignore_errors=True)
+        raise
+
+
+def _download_video_into(url: str, job_dir: Path) -> Path:
     # Get download options with cookie support
     ydl_opts = cookie_manager.get_download_options()
-    
+    ydl_opts["outtmpl"] = str(job_dir / OUTPUT_TEMPLATE)
+
     try:
-        with YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            if info is None:
-                raise HTTPException(status_code=400, detail="yt-dlp failed to extract info")
+        try:
+            with YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+        except Exception as e:
+            # A carousel mixing video and image slides aborts on the first image.
+            # Retry against only the slide that has video before giving up.
+            if "no video formats found" not in str(e).lower():
+                raise
+            slide = _find_video_slide(url, ydl_opts)
+            if slide is None:
+                raise
+            with YoutubeDL({**ydl_opts, "playlist_items": str(slide)}) as ydl:
+                info = ydl.extract_info(url, download=True)
 
-            out = Path(ydl.prepare_filename(info))
-            if out.suffix.lower() != ".mp4" and (out.with_suffix(".mp4").exists()):
-                out = out.with_suffix(".mp4")
+        if info is None:
+            raise HTTPException(status_code=400, detail="yt-dlp failed to extract info")
 
-            if not out.exists():
-                # try to locate by id if prepare_filename changed
-                vid = info.get("id", "")
-                candidates = sorted(
-                    DOWNLOAD_DIR.glob(f"*{vid}*"),
-                    key=lambda p: p.stat().st_mtime,
-                    reverse=True,
-                )
-                if candidates:
-                    out = candidates[0]
-                else:
-                    raise HTTPException(status_code=500, detail="Downloaded file not found")
+        # A carousel returns the playlist wrapper; the file we want is the entry.
+        if info.get("_type") == "playlist":
+            entries = [e for e in (info.get("entries") or []) if e]
+            if not entries:
+                raise HTTPException(status_code=400, detail="No downloadable media found in post")
+            info = entries[0]
 
-            size_mb = out.stat().st_size / (1024 * 1024)
-            if size_mb > MAX_FILE_MB:
-                try:
-                    out.unlink(missing_ok=True)
-                except Exception:
-                    pass
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"File too large ({size_mb:.1f} MB > {MAX_FILE_MB} MB)",
-                )
+        out = Path(ydl.prepare_filename(info))
+        if out.suffix.lower() != ".mp4" and (out.with_suffix(".mp4").exists()):
+            out = out.with_suffix(".mp4")
 
-            # Detect media type (Instagram: video or image)
-            mime, _ = mimetypes.guess_type(str(out))
-            if mime and mime.startswith("image"):
-                media_type = MediaType.IMAGE
+        if not out.exists():
+            # try to locate by id if prepare_filename changed
+            vid = info.get("id", "")
+            candidates = sorted(
+                job_dir.glob(f"*{vid}*"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if candidates:
+                out = candidates[0]
             else:
-                media_type = MediaType.VIDEO
-            out = _convert_media(out, media_type)
-            return out
-            
+                raise HTTPException(status_code=500, detail="Downloaded file not found")
+
+        size_mb = out.stat().st_size / (1024 * 1024)
+        if size_mb > MAX_FILE_MB:
+            try:
+                out.unlink(missing_ok=True)
+            except Exception:
+                pass
+            raise HTTPException(
+                status_code=413,
+                detail=f"File too large ({size_mb:.1f} MB > {MAX_FILE_MB} MB)",
+            )
+
+        # Detect media type (Instagram: video or image)
+        mime, _ = mimetypes.guess_type(str(out))
+        if mime and mime.startswith("image"):
+            media_type = MediaType.IMAGE
+        else:
+            media_type = MediaType.VIDEO
+        out = _convert_media(out, media_type)
+        return out
+
+    except HTTPException:
+        # Already carries a deliberate status code (413, 400, ...) — don't
+        # re-wrap it as a generic 500 below.
+        raise
     except Exception as e:
         error_msg = str(e).lower()
-        
+
         # Check for Instagram-specific errors
         if any(keyword in error_msg for keyword in ["login", "rate limit", "429", "authentication", "private"]):
             if cookie_manager.cookies_enabled and not cookie_manager.cookies_valid:
@@ -561,6 +623,7 @@ def download_post(req: DownloadRequest, request: Request):
     
     logging.info(f"[{download_id}] Downloading: {req.url}")
     
+    file_path = None
     try:
         file_path = _download_video(str(req.url))
         logging.info(f"[{download_id}] Final file for IPFS upload: {file_path}")
@@ -613,9 +676,11 @@ def download_post(req: DownloadRequest, request: Request):
         raise e
         
     finally:
-        if not KEEP_FILES:
+        if not KEEP_FILES and file_path is not None:
             try:
                 file_path.unlink(missing_ok=True)
+                if file_path.parent.name.startswith("job-") and file_path.parent.parent == DOWNLOAD_DIR:
+                    shutil.rmtree(file_path.parent, ignore_errors=True)
             except Exception:
                 logging.warning(f"[{download_id}] Failed to remove temp file", exc_info=True)
 
