@@ -23,11 +23,11 @@ Dockerized FastAPI service that downloads videos from Instagram, YouTube, TikTok
 1. `cp .env.example .env` and fill `PINATA_JWT`
 2. Add Instagram cookies to `data/instagram_cookies.txt` (see Cookie Management)
 3. `docker compose up -d --build`
-4. Hit `http://<host-or-tailnet-ip>:6666/healthz` (external port)
+4. Hit `http://localhost:6666/healthz` (external port)
 
 **Note on Ports:**
 - **Internal Port:** `8000` (FastAPI app inside container)
-- **External Port:** `6666` (exposed on host machine)
+- **External Port:** `6666`, published on 127.0.0.1 only (reach it from elsewhere through an SSH forward or a reverse proxy)
 - Access via `http://localhost:6666` on the host
 
 ## API Reference
@@ -37,7 +37,7 @@ Dockerized FastAPI service that downloads videos from Instagram, YouTube, TikTok
 Download content from URL and upload to IPFS.
 
 ```bash
-curl -X POST "http://<ip>:6666/download" \
+curl -X POST "http://localhost:6666/download" \
   -H 'content-type: application/json' \
   -d '{"url":"https://www.instagram.com/p/ABC123/"}'
 ```
@@ -55,7 +55,7 @@ print(base64.urlsafe_b64encode(u.encode()).decode().rstrip('='))
 PY
 
 # Call
-curl "http://<ip>:6666/d/<slug>"
+curl "http://localhost:6666/d/<slug>"
 ```
 
 ### GET /healthz
@@ -63,7 +63,7 @@ curl "http://<ip>:6666/d/<slug>"
 Service health check with cookie status.
 
 ```bash
-curl "http://<ip>:6666/healthz"
+curl "http://localhost:6666/healthz"
 ```
 
 **Response:**
@@ -87,7 +87,7 @@ curl "http://<ip>:6666/healthz"
 Validate Instagram cookie authentication.
 
 ```bash
-curl -X POST "http://<ip>:6666/cookies/validate"
+curl -X POST "http://localhost:6666/cookies/validate"
 ```
 
 ### GET /cookies/status
@@ -95,7 +95,7 @@ curl -X POST "http://<ip>:6666/cookies/validate"
 Check cookie expiration status.
 
 ```bash
-curl "http://<ip>:6666/cookies/status"
+curl "http://localhost:6666/cookies/status"
 ```
 
 ### Response example (successful download)
@@ -199,7 +199,7 @@ Cookies must be in **Netscape format** and stored in `data/instagram_cookies.txt
 ```yaml
 # docker-compose.yml
 ports:
-  - "6666:8000"  # Host:Container
+  - "127.0.0.1:6666:8000"  # Host (loopback only):Container
 ```
 
 ## Environment
@@ -239,7 +239,7 @@ tailscale ip -4    # use 100.x.x.x here
 1. Check service is running: `docker ps | grep ytipfs`
 2. Test locally: `curl http://localhost:6666/healthz`
 3. Check Tailscale Funnel: `tailscale funnel status`
-4. Verify port mapping in docker-compose.yml (should be 6666:8000)
+4. Verify port mapping in docker-compose.yml (should be 127.0.0.1:6666:8000)
 
 ### "File too large" error
 

@@ -105,6 +105,8 @@ if [ ! -f "$COOKIE_FILE" ]; then
 fi
 
 while IFS=$'\t' read -r domain flag path secure expiry name value; do
+    # HttpOnly cookies are written as "#HttpOnly_<domain>": they are cookies, not comments
+    domain="${domain#\#HttpOnly_}"
     # Skip comments and empty lines
     [[ $domain =~ ^#.*$ ]] && continue
     [[ -z $domain ]] && continue

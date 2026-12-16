@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Optional, Dict, Any
 from datetime import datetime, timedelta
+import shutil
 import uuid
 
 import requests
@@ -383,10 +384,22 @@ def _find_video_slide(url: str, ydl_opts: Dict[str, Any]) -> Optional[int]:
 
 
 def _download_video(url: str) -> Path:
-    DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    # Each request downloads into its own directory: with overwrites=True two
+    # requests for the same post would otherwise delete each other's file.
+    job_dir = DOWNLOAD_DIR / f"job-{uuid.uuid4().hex}"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        return _download_video_into(url, job_dir)
+    except BaseException:
+        if not KEEP_FILES:
+            shutil.rmtree(job_dir, ignore_errors=True)
+        raise
 
+
+def _download_video_into(url: str, job_dir: Path) -> Path:
     # Get download options with cookie support
     ydl_opts = cookie_manager.get_download_options()
+    ydl_opts["outtmpl"] = str(job_dir / OUTPUT_TEMPLATE)
 
     try:
         try:
@@ -421,7 +434,7 @@ def _download_video(url: str) -> Path:
             # try to locate by id if prepare_filename changed
             vid = info.get("id", "")
             candidates = sorted(
-                DOWNLOAD_DIR.glob(f"*{vid}*"),
+                job_dir.glob(f"*{vid}*"),
                 key=lambda p: p.stat().st_mtime,
                 reverse=True,
             )
@@ -610,6 +623,7 @@ def download_post(req: DownloadRequest, request: Request):
     
     logging.info(f"[{download_id}] Downloading: {req.url}")
     
+    file_path = None
     try:
         file_path = _download_video(str(req.url))
         logging.info(f"[{download_id}] Final file for IPFS upload: {file_path}")
@@ -662,9 +676,11 @@ def download_post(req: DownloadRequest, request: Request):
         raise e
         
     finally:
-        if not KEEP_FILES:
+        if not KEEP_FILES and file_path is not None:
             try:
                 file_path.unlink(missing_ok=True)
+                if file_path.parent.name.startswith("job-") and file_path.parent.parent == DOWNLOAD_DIR:
+                    shutil.rmtree(file_path.parent, ignore_errors=True)
             except Exception:
                 logging.warning(f"[{download_id}] Failed to remove temp file", exc_info=True)
 
